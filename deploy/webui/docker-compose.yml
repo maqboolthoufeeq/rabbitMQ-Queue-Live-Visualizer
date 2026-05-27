@@ -1,0 +1,7 @@
+services:
+  webui:
+    build: ../../webui
+    container_name: rabbitmq-demo-webui
+    ports:
+      - "8000:8000"
+    restart: unless-stopped

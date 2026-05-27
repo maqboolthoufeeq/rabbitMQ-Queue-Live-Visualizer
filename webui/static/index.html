@@ -1,0 +1,932 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>RabbitMQ Queue Demo — Live Visualizer</title>
+<style>
+  :root {
+    --bg:       #0d1117;
+    --panel:    #161b22;
+    --panel2:   #1c2128;
+    --border:   #30363d;
+    --text:     #c9d1d9;
+    --muted:    #8b949e;
+    --c-crit:   #ff6b6b;
+    --c-med:    #ffd93d;
+    --c-low:    #6bcb77;
+    --c-done:   #58a6ff;
+    --c-worker: #a371f7;
+    --c-sim:    #a371f7;
+    --c-single: #22d3ee;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    font-size: 13px; height: 100vh;
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  header {
+    background: var(--panel); border-bottom: 1px solid var(--border);
+    padding: 8px 16px; display: flex; align-items: center; gap: 12px; flex-shrink: 0;
+  }
+  header h1 { font-size: 15px; font-weight: 700; }
+  header p  { color: var(--muted); font-size: 11px; }
+  .mode-badge {
+    padding: 3px 10px; border-radius: 10px;
+    font-size: 11px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase;
+  }
+  .mode-badge.single { background: rgba(34,211,238,.15); color: var(--c-single); border: 1px solid rgba(34,211,238,.3); }
+  .mode-badge.multi  { background: rgba(163,113,247,.15); color: var(--c-worker); border: 1px solid rgba(163,113,247,.3); }
+  #arch-flow { margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 10px; color: var(--muted); }
+  .arch-box { padding: 3px 8px; border-radius: 4px; border: 1px solid var(--border); font-weight: 600; font-size: 10px; }
+  .arch-arrow { color: var(--border); font-size: 12px; }
+  .arch-queues { display: flex; flex-direction: column; gap: 2px; }
+  .arch-q { padding: 1px 6px; border-radius: 3px; font-size: 9px; font-weight: 700; letter-spacing: .4px; }
+  .arch-q.critical { background: rgba(255,107,107,.15); color: var(--c-crit); }
+  .arch-q.medium   { background: rgba(255,217,61,.15);  color: var(--c-med); }
+  .arch-q.low      { background: rgba(107,203,119,.15); color: var(--c-low); }
+  #status-bar {
+    background: var(--panel); border-top: 1px solid var(--border);
+    padding: 4px 16px; display: flex; align-items: center; gap: 8px;
+    font-size: 11px; color: var(--muted); flex-shrink: 0;
+  }
+  #ws-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+  #ws-dot.connected { background: #22c55e; }
+  #ws-dot.running   { background: #22c55e; animation: blink 1s infinite; }
+  @keyframes blink { 0%,100%{opacity:1} 50%{opacity:.3} }
+  #workspace {
+    flex: 1; display: grid; grid-template-columns: 210px 1fr 265px;
+    overflow: hidden; min-height: 0;
+  }
+  .col-head {
+    padding: 6px 10px; font-size: 10px; font-weight: 700;
+    letter-spacing: 1px; text-transform: uppercase; color: var(--muted);
+    border-bottom: 1px solid var(--border); flex-shrink: 0;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .col-subhead {
+    padding: 4px 10px 5px; font-size: 10px; color: var(--muted);
+    border-bottom: 1px solid var(--border); flex-shrink: 0; line-height: 1.45;
+  }
+  #left-col { border-right: 1px solid var(--border); display: flex; flex-direction: column; overflow: hidden; }
+  #workers-area { border-bottom: 1px solid var(--border); flex-shrink: 0; }
+  #workers-list { padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+  #queues-area  { flex: 1; overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
+  #queues-body  { padding: 8px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 10px; }
+  .worker-card { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; background: var(--panel2); transition: border-color .3s; }
+  .worker-card.busy { border-color: rgba(34,197,94,.45); }
+  .worker-head { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; }
+  .w-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex-shrink: 0; transition: background .3s, box-shadow .3s; }
+  .w-dot.busy { background: #22c55e; box-shadow: 0 0 7px rgba(34,197,94,.7); }
+  .w-name { font-size: 11px; font-weight: 600; }
+  .w-role { font-size: 9px; color: var(--muted); padding-left: 14px; margin-bottom: 3px; }
+  .w-task { font-size: 10px; color: var(--muted); min-height: 13px; padding-left: 14px; }
+  .w-bar-bg { height: 3px; background: rgba(255,255,255,.07); border-radius: 2px; margin-top: 5px; overflow: hidden; }
+  .w-bar    { height: 100%; width: 0%; background: #22c55e; border-radius: 2px; transition: width .4s; }
+  .q-section { display: flex; flex-direction: column; gap: 4px; }
+  .q-head { font-size: 10px; font-weight: 700; letter-spacing: .7px; text-transform: uppercase; display: flex; align-items: center; gap: 5px; }
+  .q-desc { font-size: 9px; color: var(--muted); padding-left: 2px; margin-bottom: 2px; }
+  .q-count { background: var(--border); border-radius: 8px; padding: 1px 5px; font-size: 10px; font-weight: 600; min-width: 18px; text-align: center; }
+  .task-pill { border-left: 2px solid; border-radius: 4px; padding: 4px 8px; font-size: 11px; font-weight: 600; background: rgba(255,255,255,.04); transition: opacity .3s, transform .3s; }
+  .task-pill.active { animation: pill-pulse 1s ease-in-out infinite; }
+  @keyframes pill-pulse { 0%,100%{opacity:1} 50%{opacity:.5} }
+  .task-pill.critical { border-color: var(--c-crit); color: var(--c-crit); }
+  .task-pill.medium   { border-color: var(--c-med);  color: var(--c-med); }
+  .task-pill.low      { border-color: var(--c-low);  color: var(--c-low); }
+  /* ── Center: Log Windows ── */
+  #center-col { display: flex; flex-direction: column; overflow: hidden; border-right: 1px solid var(--border); }
+  #log-container { flex: 1; display: flex; overflow: hidden; min-height: 0; }
+  #log-container.mode-single { flex-direction: column; }
+  #log-container.mode-multi  { flex-direction: row; }
+  .log-window { flex: 1; display: flex; flex-direction: column; overflow: hidden; border-right: 1px solid var(--border); min-width: 0; min-height: 0; }
+  .log-window:last-child { border-right: none; }
+  .log-win-header { padding: 5px 10px; border-bottom: 1px solid var(--border); font-size: 11px; font-weight: 600; flex-shrink: 0; display: flex; align-items: center; gap: 6px; }
+  .log-win-header .win-title { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; }
+  .log-win-header .win-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .log-win-header .win-desc { font-size: 9px; color: var(--muted); font-weight: 400; font-style: italic; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .log-win-header .win-count { font-size: 10px; color: var(--muted); font-weight: 400; flex-shrink: 0; margin-left: auto; }
+  .log-win-header.win-single   { background: rgba(34,211,238,.06);  color: var(--c-single); border-left: 3px solid var(--c-single); }
+  .log-win-header.win-critical { background: rgba(255,107,107,.07); color: var(--c-crit);   border-left: 3px solid var(--c-crit); }
+  .log-win-header.win-medium   { background: rgba(255,217,61,.07);  color: var(--c-med);    border-left: 3px solid var(--c-med); }
+  .log-win-header.win-low      { background: rgba(107,203,119,.07); color: var(--c-low);    border-left: 3px solid var(--c-low); }
+  .log-panel-inner { flex: 1; overflow-y: auto; padding: 6px 8px; font-family: 'Fira Code','Cascadia Code','Consolas',monospace; font-size: 10.5px; line-height: 1.5; display: flex; flex-direction: column; gap: 1px; }
+  .log-line { white-space: pre-wrap; word-break: break-all; padding: 1px 4px; border-radius: 2px; }
+  .log-line:hover { background: rgba(255,255,255,.04); }
+  .log-prefix { font-size: 9px; opacity: .55; user-select: none; margin-right: 5px; }
+  .log-line.src-single   .log-prefix { color: var(--c-single); }
+  .log-line.src-critical .log-prefix { color: var(--c-crit); }
+  .log-line.src-medium   .log-prefix { color: var(--c-med); }
+  .log-line.src-low      .log-prefix { color: var(--c-low); }
+  .log-line.src-sim      .log-prefix { color: var(--c-sim); }
+  .log-line.ev-start { background: rgba(163,113,247,.07); }
+  .log-line.ev-done  { background: rgba(88,166,255,.07); }
+  /* ── Right column ── */
+  #right-col { display: flex; flex-direction: column; overflow: hidden; }
+  #containers-status { display: flex; flex-wrap: wrap; gap: 5px; padding: 6px 8px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
+  .ctr-chip { display: flex; align-items: center; gap: 4px; font-size: 10px; color: var(--muted); padding: 2px 6px; border-radius: 4px; border: 1px solid var(--border); }
+  .ctr-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+  .ctr-dot.ok      { background: #22c55e; }
+  .ctr-dot.waiting { background: var(--c-med); animation: blink 1.2s infinite; }
+  .ctr-dot.error   { background: var(--c-crit); }
+  #stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; padding: 7px 8px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
+  .stat-box { background: var(--panel2); border: 1px solid var(--border); border-radius: 6px; padding: 6px; text-align: center; }
+  .stat-val { font-size: 18px; font-weight: 700; color: var(--c-done); }
+  .stat-lbl { font-size: 10px; color: var(--muted); margin-top: 1px; }
+  #insight-section { border-bottom: 1px solid var(--border); flex-shrink: 0; padding: 7px 8px; }
+  #insight-box { background: rgba(163,113,247,.08); border: 1px solid rgba(163,113,247,.25); border-radius: 6px; padding: 9px 10px; }
+  #insight-title { font-size: 11px; color: var(--c-worker); font-weight: 700; margin-bottom: 4px; }
+  #insight-text  { font-size: 11px; color: var(--text); line-height: 1.6; }
+  #insight-progress { display: flex; gap: 4px; margin-top: 7px; }
+  .i-dot { width: 5px; height: 5px; border-radius: 50%; background: rgba(163,113,247,.3); flex-shrink: 0; transition: background .3s; }
+  .i-dot.active { background: var(--c-worker); }
+  #concepts-section { border-bottom: 1px solid var(--border); flex-shrink: 0; max-height: 100px; overflow-y: auto; padding: 6px 8px; }
+  .concept-item { margin-bottom: 7px; }
+  .concept-item:last-child { margin-bottom: 0; }
+  .concept-title { font-size: 10px; font-weight: 700; color: var(--c-done); margin-bottom: 2px; }
+  .concept-text  { font-size: 10px; color: var(--muted); line-height: 1.5; }
+  /* ── Timeline ── */
+  #timeline-section { border-bottom: 1px solid var(--border); flex-shrink: 0; max-height: 140px; overflow-y: auto; }
+  .tl-entry { display: flex; align-items: baseline; gap: 5px; padding: 3px 8px; border-bottom: 1px solid rgba(255,255,255,.03); font-size: 10px; }
+  .tl-time { color: var(--muted); flex-shrink: 0; width: 42px; text-align: right; font-family: monospace; font-size: 9px; }
+  .tl-icon { flex-shrink: 0; width: 14px; text-align: center; font-size: 10px; }
+  .tl-body { flex: 1; display: flex; align-items: baseline; gap: 4px; min-width: 0; flex-wrap: wrap; }
+  .tl-task { color: var(--text); font-weight: 600; font-size: 10px; }
+  .tl-badge { font-size: 8px; font-weight: 700; padding: 1px 4px; border-radius: 2px; flex-shrink: 0; }
+  .tl-badge.critical { background: rgba(255,107,107,.2); color: var(--c-crit); }
+  .tl-badge.medium   { background: rgba(255,217,61,.2);  color: var(--c-med); }
+  .tl-badge.low      { background: rgba(107,203,119,.2); color: var(--c-low); }
+  .tl-dur { color: var(--muted); font-size: 9px; margin-left: auto; white-space: nowrap; flex-shrink: 0; }
+  .tl-entry.tl-system .tl-task { color: var(--c-worker); font-style: italic; font-weight: 400; }
+  /* ── Completed ── */
+  #completed-section { display: flex; flex-direction: column; overflow: hidden; flex: 1; min-height: 0; }
+  #done-list { overflow-y: auto; padding: 6px 8px; display: flex; flex-direction: column; gap: 3px; flex: 1; min-height: 0; }
+  .done-pill { font-size: 11px; padding: 4px 8px; border-radius: 4px; border-left: 2px solid var(--c-done); background: rgba(88,166,255,.06); display: flex; justify-content: space-between; align-items: center; }
+  .done-pill.critical { border-color: var(--c-crit); background: rgba(255,107,107,.05); }
+  .done-pill.medium   { border-color: var(--c-med);  background: rgba(255,217,61,.04); }
+  .done-pill.low      { border-color: var(--c-low);  background: rgba(107,203,119,.04); }
+  .done-time { font-size: 10px; color: var(--muted); }
+</style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>RabbitMQ Queue Demo</h1>
+    <p>Live logs from real Docker containers — Celery + RabbitMQ</p>
+  </div>
+  <span class="mode-badge" id="mode-badge">—</span>
+  <div id="arch-flow" title="How tasks flow through the system">
+    <div class="arch-box" style="color:var(--c-sim)">Simulator</div>
+    <span class="arch-arrow">→</span>
+    <div class="arch-box" style="color:var(--c-done)">RabbitMQ</div>
+    <span class="arch-arrow">→</span>
+    <div class="arch-queues">
+      <div class="arch-q critical">CRITICAL</div>
+      <div class="arch-q medium">MEDIUM</div>
+      <div class="arch-q low">LOW</div>
+    </div>
+    <span class="arch-arrow">→</span>
+    <div class="arch-box" id="arch-workers-box" style="color:var(--c-worker)">Worker(s)</div>
+  </div>
+</header>
+
+<div id="workspace">
+
+  <!-- Left: Workers + Queue pills -->
+  <div id="left-col">
+    <div id="workers-area">
+      <div class="col-head">
+        <span>Workers</span>
+        <span id="workers-mode-label" style="font-size:9px;font-weight:400;text-transform:none;letter-spacing:0;color:var(--muted);"></span>
+      </div>
+      <div class="col-subhead" id="workers-desc">Celery processes that consume tasks from RabbitMQ queues.</div>
+      <div id="workers-list"></div>
+    </div>
+    <div id="queues-area">
+      <div class="col-head">Pending Tasks</div>
+      <div class="col-subhead">Tasks waiting in RabbitMQ. CRITICAL drains before MEDIUM or LOW.</div>
+      <div id="queues-body"></div>
+    </div>
+  </div>
+
+  <!-- Center: Log Windows (built dynamically) -->
+  <div id="center-col">
+    <div class="col-head">
+      <span>Live Logs</span>
+      <span id="log-total-count" style="font-size:9px;font-weight:400;text-transform:none;letter-spacing:0;color:var(--muted);">0 lines</span>
+    </div>
+    <div id="log-container">
+      <!-- built dynamically by buildLogLayout() -->
+    </div>
+  </div>
+
+  <!-- Right: Stats + Insight + Concepts + Timeline + Completed -->
+  <div id="right-col">
+
+    <div id="containers-status"></div>
+
+    <div class="col-head">Stats</div>
+    <div id="stats-grid">
+      <div class="stat-box"><div class="stat-val" id="s-done">0</div><div class="stat-lbl">Completed</div></div>
+      <div class="stat-box"><div class="stat-val" id="s-total">—</div><div class="stat-lbl">Total</div></div>
+      <div class="stat-box"><div class="stat-val" id="s-elapsed">—</div><div class="stat-lbl">Elapsed</div></div>
+      <div class="stat-box"><div class="stat-val" id="s-speedup">—</div><div class="stat-lbl">vs Single</div></div>
+    </div>
+
+    <div id="insight-section">
+      <div id="insight-box">
+        <div id="insight-title">Waiting for simulation</div>
+        <div id="insight-text">Start a simulation via run.sh to see tasks flow through the queues in real time.</div>
+        <div id="insight-progress"></div>
+      </div>
+    </div>
+
+    <div class="col-head">Key Concepts</div>
+    <div id="concepts-section">
+      <div class="concept-item">
+        <div class="concept-title">RabbitMQ — The Broker</div>
+        <div class="concept-text">Receives tasks from the simulator and holds them in named queues until a worker fetches them. Acts as a reliable buffer between producers and consumers.</div>
+      </div>
+      <div class="concept-item">
+        <div class="concept-title">Priority Queues</div>
+        <div class="concept-text">Three queues ranked by urgency: CRITICAL → MEDIUM → LOW. In single-worker mode, the worker always picks from the highest non-empty queue first.</div>
+      </div>
+      <div class="concept-item">
+        <div class="concept-title">Celery Workers</div>
+        <div class="concept-text">Python processes that connect to RabbitMQ and execute tasks. prefetch_multiplier=1 means each worker holds exactly one task at a time, enforcing strict priority order.</div>
+      </div>
+      <div class="concept-item">
+        <div class="concept-title">acks_late = True</div>
+        <div class="concept-text">A task is only removed from the queue after the worker confirms completion. If the worker crashes mid-task, RabbitMQ automatically re-queues it for retry.</div>
+      </div>
+      <div class="concept-item">
+        <div class="concept-title">Single vs Multi Worker</div>
+        <div class="concept-text">Single worker: one process handles all queues — CRITICAL blocks MEDIUM. Multi worker: three dedicated processes run in parallel — each queue always has its own worker.</div>
+      </div>
+    </div>
+
+    <div class="col-head">Task Timeline</div>
+    <div id="timeline-section"></div>
+
+    <div class="col-head">Completed Tasks</div>
+    <div id="completed-section">
+      <div id="done-list"></div>
+    </div>
+
+  </div>
+
+</div>
+
+<div id="status-bar">
+  <div id="ws-dot"></div>
+  <span id="ws-text">Connecting…</span>
+</div>
+
+<script>
+// ── State ─────────────────────────────────────────────────────────────────────
+var mode = 'single';
+var workerEls = {};
+var taskEls   = {};
+var taskStartTimes = {};
+var doneTasks  = 0;
+var totalTasks = 0;
+var simStart   = null;
+var elapsedTimer = null;
+var totalLogLines = 0;
+var panelLineCounts = {};
+var MAX_LOG_LINES = 500;
+
+// ── WebSocket ─────────────────────────────────────────────────────────────────
+function connect() {
+  var proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  var ws = new WebSocket(proto + '://' + location.host + '/ws');
+  ws.onopen    = function() { setStatus(true, 'Connected — waiting for simulation…'); };
+  ws.onmessage = function(e) { handleMsg(JSON.parse(e.data)); };
+  ws.onclose   = function() { setStatus(false, 'Disconnected — refresh to reconnect'); setTimeout(connect, 3000); };
+  ws.onerror   = function() {};
+}
+
+// ── Message handler ───────────────────────────────────────────────────────────
+function handleMsg(msg) {
+  switch (msg.type) {
+    case 'init':             onInit(msg);            break;
+    case 'container_status': onContainerStatus(msg); break;
+    case 'raw_log':          onRawLog(msg);          break;
+    case 'task_start':       onTaskStart(msg);       break;
+    case 'task_done':        onTaskDone(msg);        break;
+    case 'sim_started':      onSimStarted(msg);      break;
+    case 'sim_done':         onSimDone();            break;
+  }
+}
+
+// ── init ──────────────────────────────────────────────────────────────────────
+function onInit(msg) {
+  mode = msg.mode;
+
+  var badge = document.getElementById('mode-badge');
+  badge.className = 'mode-badge ' + mode;
+  badge.textContent = mode === 'single' ? 'Single Worker' : 'Multi Worker';
+
+  document.getElementById('arch-workers-box').textContent = mode === 'multi' ? '3 Workers' : '1 Worker';
+  document.getElementById('workers-mode-label').textContent = mode === 'single' ? 'handles all queues' : 'one per queue';
+
+  var wDesc = document.getElementById('workers-desc');
+  wDesc.textContent = mode === 'single'
+    ? 'One worker handles all three queues: processes CRITICAL first, then MEDIUM, then LOW.'
+    : 'Three workers run in parallel — each dedicated to exactly one queue, never blocked by the others.';
+
+  var statusRow = document.getElementById('containers-status');
+  statusRow.textContent = '';
+  msg.containers.forEach(function(name) {
+    var chip = document.createElement('div');
+    chip.className = 'ctr-chip';
+    chip.id = 'chip-' + safeName(name);
+    var dot = document.createElement('div');
+    dot.className = 'ctr-dot waiting';
+    var lbl = document.createElement('span');
+    lbl.textContent = name;
+    chip.appendChild(dot);
+    chip.appendChild(lbl);
+    statusRow.appendChild(chip);
+  });
+
+  var wList = document.getElementById('workers-list');
+  wList.textContent = '';
+  workerEls = {};
+  msg.workers.forEach(function(name) {
+    var card = document.createElement('div');
+    card.className = 'worker-card';
+    var head = document.createElement('div');
+    head.className = 'worker-head';
+    var dot = document.createElement('div');
+    dot.className = 'w-dot';
+    var nm = document.createElement('div');
+    nm.className = 'w-name';
+    nm.textContent = name;
+    head.appendChild(dot);
+    head.appendChild(nm);
+    var role = document.createElement('div');
+    role.className = 'w-role';
+    if (name === 'celery-single-worker') {
+      role.textContent = 'Listens: critical → medium → low';
+    } else if (name.indexOf('worker-') === 0) {
+      role.textContent = 'Dedicated to: ' + name.replace('worker-', '').toUpperCase() + ' queue';
+    } else {
+      role.textContent = 'Processing tasks';
+    }
+    var taskLbl = document.createElement('div');
+    taskLbl.className = 'w-task';
+    taskLbl.textContent = 'Idle';
+    var barBg = document.createElement('div');
+    barBg.className = 'w-bar-bg';
+    var bar = document.createElement('div');
+    bar.className = 'w-bar';
+    barBg.appendChild(bar);
+    card.appendChild(head);
+    card.appendChild(role);
+    card.appendChild(taskLbl);
+    card.appendChild(barBg);
+    wList.appendChild(card);
+    workerEls[name] = { dot: dot, taskLbl: taskLbl, bar: bar, card: card };
+  });
+
+  taskEls        = {};
+  taskStartTimes = {};
+  doneTasks      = 0;
+  totalTasks     = 0;
+  totalLogLines  = 0;
+  document.getElementById('log-total-count').textContent = '0 lines';
+  document.getElementById('s-done').textContent    = '0';
+  document.getElementById('s-total').textContent   = '—';
+  document.getElementById('s-elapsed').textContent = '—';
+  document.getElementById('s-speedup').textContent = '—';
+  document.getElementById('done-list').textContent = '';
+  document.getElementById('timeline-section').textContent = '';
+
+  var queuesBody = document.getElementById('queues-body');
+  queuesBody.textContent = '';
+  ['critical', 'medium', 'low'].forEach(function(q) { buildQueueSection(q); });
+
+  buildLogLayout(mode, msg.workers);
+  setInsight('waiting');
+}
+
+// ── Log layout builder ────────────────────────────────────────────────────────
+function buildLogLayout(m, workers) {
+  var container = document.getElementById('log-container');
+  container.textContent = '';
+  panelLineCounts = {};
+
+  if (m === 'single') {
+    container.className = 'mode-single';
+    var win = createLogWindow('panel-all', 'win-single', 'celery-single-worker', 'Listens: critical → medium → low');
+    container.appendChild(win);
+    panelLineCounts['panel-all'] = 0;
+  } else {
+    container.className = 'mode-multi';
+    var configs = [
+      { name: 'worker-critical', cls: 'win-critical', desc: 'CRITICAL queue only' },
+      { name: 'worker-medium',   cls: 'win-medium',   desc: 'MEDIUM queue only' },
+      { name: 'worker-low',      cls: 'win-low',      desc: 'LOW queue only' },
+    ];
+    configs.forEach(function(cfg) {
+      var panelId = 'panel-' + cfg.name;
+      container.appendChild(createLogWindow(panelId, cfg.cls, cfg.name, cfg.desc));
+      panelLineCounts[panelId] = 0;
+    });
+  }
+}
+
+function createLogWindow(panelId, colorCls, title, desc) {
+  var win = document.createElement('div');
+  win.className = 'log-window';
+
+  var hdr = document.createElement('div');
+  hdr.className = 'log-win-header ' + colorCls;
+
+  var titleWrap = document.createElement('div');
+  titleWrap.className = 'win-title';
+
+  var dot = document.createElement('span');
+  dot.textContent = '●';
+  dot.style.fontSize = '7px';
+
+  var titleSpan = document.createElement('span');
+  titleSpan.className = 'win-name';
+  titleSpan.textContent = title;
+
+  var descSpan = document.createElement('span');
+  descSpan.className = 'win-desc';
+  descSpan.textContent = desc;
+
+  titleWrap.appendChild(dot);
+  titleWrap.appendChild(titleSpan);
+  titleWrap.appendChild(descSpan);
+
+  var countSpan = document.createElement('span');
+  countSpan.className = 'win-count';
+  countSpan.id = panelId + '-count';
+  countSpan.textContent = '0';
+
+  hdr.appendChild(titleWrap);
+  hdr.appendChild(countSpan);
+
+  var inner = document.createElement('div');
+  inner.className = 'log-panel-inner';
+  inner.id = panelId;
+
+  win.appendChild(hdr);
+  win.appendChild(inner);
+  return win;
+}
+
+// ── container_status ──────────────────────────────────────────────────────────
+function onContainerStatus(msg) {
+  var chip = document.getElementById('chip-' + safeName(msg.container));
+  if (!chip) return;
+  var dot = chip.querySelector('.ctr-dot');
+  if (dot) {
+    var cls = msg.status === 'streaming' ? 'ok' : msg.status === 'not_found' ? 'error' : 'waiting';
+    dot.className = 'ctr-dot ' + cls;
+  }
+}
+
+// ── raw_log ───────────────────────────────────────────────────────────────────
+function onRawLog(msg) {
+  var cname = msg.container;
+  var panelId;
+  if (mode === 'single') {
+    panelId = 'panel-all';
+  } else {
+    if (cname.indexOf('worker-') === 0) {
+      panelId = 'panel-' + cname;
+    } else {
+      return;
+    }
+  }
+  appendLogLine(panelId, cname, msg.line);
+}
+
+function appendLogLine(panelId, cname, line) {
+  var panel = document.getElementById(panelId);
+  if (!panel) return;
+
+  while (panel.childElementCount >= MAX_LOG_LINES) {
+    panel.removeChild(panel.firstChild);
+    panelLineCounts[panelId] = Math.max(0, (panelLineCounts[panelId] || 0) - 1);
+    totalLogLines = Math.max(0, totalLogLines - 1);
+  }
+
+  var classes = ['log-line'];
+  if      (cname === 'celery-single-worker')  classes.push('src-single');
+  else if (cname === 'worker-critical')        classes.push('src-critical');
+  else if (cname === 'worker-medium')          classes.push('src-medium');
+  else if (cname === 'worker-low')             classes.push('src-low');
+  else if (cname.indexOf('simulator') !== -1)  classes.push('src-sim');
+
+  if (line.indexOf('▶') !== -1) classes.push('ev-start');
+  if (line.indexOf('✓') !== -1) classes.push('ev-done');
+
+  var div = document.createElement('div');
+  div.className = classes.join(' ');
+
+  var pre = document.createElement('span');
+  pre.className = 'log-prefix';
+  pre.textContent = '[' + shortName(cname) + ']';
+
+  var txt = document.createElement('span');
+  txt.textContent = ' ' + line;
+
+  div.appendChild(pre);
+  div.appendChild(txt);
+  panel.appendChild(div);
+
+  panelLineCounts[panelId] = (panelLineCounts[panelId] || 0) + 1;
+  totalLogLines++;
+
+  var countEl = document.getElementById(panelId + '-count');
+  if (countEl) countEl.textContent = panelLineCounts[panelId];
+  document.getElementById('log-total-count').textContent = totalLogLines + ' lines';
+
+  var atBottom = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 60;
+  if (atBottom) panel.scrollTop = panel.scrollHeight;
+}
+
+// ── task_start ────────────────────────────────────────────────────────────────
+function onTaskStart(msg) {
+  var task_id = msg.task_id;
+  var queue   = msg.queue;
+  var worker  = msg.worker;
+
+  var sec = document.getElementById('qsec-' + queue);
+  if (sec) sec.style.display = '';
+
+  if (!taskEls[task_id]) addTaskPill(task_id, queue);
+  var el = taskEls[task_id];
+  if (el) el.pill.classList.add('active');
+
+  var workerPrefix = worker.split('@')[0];
+  var wEl = findWorker(workerPrefix);
+  if (wEl) {
+    wEl.dot.className       = 'w-dot busy';
+    wEl.taskLbl.textContent = task_id;
+    wEl.card.classList.add('busy');
+    wEl.bar.style.width     = '0%';
+  }
+
+  taskStartTimes[task_id] = Date.now();
+  addTimelineEntry('start', task_id, queue, null);
+  setInsight('running');
+
+  totalTasks = Math.max(totalTasks, doneTasks + Object.keys(taskEls).length);
+  if (totalTasks > 0) document.getElementById('s-total').textContent = totalTasks;
+}
+
+// ── task_done ─────────────────────────────────────────────────────────────────
+function onTaskDone(msg) {
+  var task_id  = msg.task_id;
+  var queue    = msg.queue;
+
+  doneTasks++;
+  var startT   = taskStartTimes[task_id];
+  var duration = startT ? ((Date.now() - startT) / 1000).toFixed(1) : null;
+  delete taskStartTimes[task_id];
+
+  var el = taskEls[task_id];
+  if (el) {
+    el.pill.classList.remove('active');
+    el.pill.style.opacity   = '0';
+    el.pill.style.transform = 'translateX(12px)';
+    (function(pill) {
+      setTimeout(function() { if (pill.parentNode) pill.parentNode.removeChild(pill); }, 280);
+    })(el.pill);
+    delete taskEls[task_id];
+    incrQueueCount(queue, -1);
+  }
+
+  Object.keys(workerEls).forEach(function(name) {
+    var w = workerEls[name];
+    if (w.taskLbl.textContent === task_id) {
+      w.dot.className       = 'w-dot';
+      w.taskLbl.textContent = 'Idle';
+      w.bar.style.width     = '0%';
+      w.card.classList.remove('busy');
+    }
+  });
+
+  addDonePill(task_id, queue);
+  addTimelineEntry('done', task_id, queue, duration);
+  document.getElementById('s-done').textContent  = doneTasks;
+  document.getElementById('s-total').textContent = Math.max(totalTasks, doneTasks);
+  if (simStart) document.getElementById('s-elapsed').textContent = ((Date.now() - simStart) / 1000).toFixed(1) + 's';
+}
+
+// ── sim_started ───────────────────────────────────────────────────────────────
+function onSimStarted(msg) {
+  simStart       = Date.now();
+  doneTasks      = 0;
+  totalTasks     = 0;
+  taskEls        = {};
+  taskStartTimes = {};
+
+  document.getElementById('done-list').textContent        = '';
+  document.getElementById('timeline-section').textContent = '';
+  document.getElementById('s-done').textContent    = '0';
+  document.getElementById('s-total').textContent   = '—';
+  document.getElementById('s-elapsed').textContent = '0s';
+  document.getElementById('s-speedup').textContent = '—';
+
+  Object.keys(workerEls).forEach(function(name) {
+    var w = workerEls[name];
+    w.dot.className       = 'w-dot';
+    w.taskLbl.textContent = 'Idle';
+    w.bar.style.width     = '0%';
+    w.card.classList.remove('busy');
+  });
+
+  if (msg && msg.container) onContainerStatus({ container: msg.container, status: 'streaming' });
+  setStatus(true, 'Simulation running…');
+  setInsight('running_init');
+  addTimelineEntry('sim', null, null, null);
+
+  clearInterval(elapsedTimer);
+  elapsedTimer = setInterval(function() {
+    if (simStart) {
+      document.getElementById('s-elapsed').textContent = ((Date.now() - simStart) / 1000).toFixed(1) + 's';
+    }
+  }, 300);
+}
+
+// ── sim_done ──────────────────────────────────────────────────────────────────
+function onSimDone() {
+  clearInterval(elapsedTimer);
+  var elapsed = simStart ? ((Date.now() - simStart) / 1000).toFixed(1) : '—';
+  document.getElementById('s-elapsed').textContent = elapsed + 's';
+  setStatus(false, 'Simulation complete — ' + doneTasks + ' tasks in ' + elapsed + 's');
+
+  if (mode === 'multi' && +elapsed > 0) {
+    var approxSingle = doneTasks * 3;
+    document.getElementById('s-speedup').textContent = (approxSingle / +elapsed).toFixed(1) + 'x';
+  }
+
+  addTimelineEntry('sim_done', null, null, elapsed);
+  setInsight('done');
+}
+
+// ── Timeline ──────────────────────────────────────────────────────────────────
+function addTimelineEntry(type, task_id, queue, extra) {
+  var section = document.getElementById('timeline-section');
+  var elapsed  = simStart ? ((Date.now() - simStart) / 1000).toFixed(1) : '0.0';
+
+  var entry = document.createElement('div');
+  entry.className = 'tl-entry';
+
+  var timeEl = document.createElement('span');
+  timeEl.className   = 'tl-time';
+  timeEl.textContent = '+' + elapsed + 's';
+
+  var iconEl = document.createElement('span');
+  iconEl.className = 'tl-icon';
+
+  var body = document.createElement('div');
+  body.className = 'tl-body';
+
+  if (type === 'sim') {
+    entry.classList.add('tl-system');
+    iconEl.textContent = '»';
+    var lbl = document.createElement('span');
+    lbl.className  = 'tl-task';
+    lbl.textContent = 'Simulation started — tasks being published to RabbitMQ';
+    body.appendChild(lbl);
+
+  } else if (type === 'sim_done') {
+    entry.classList.add('tl-system');
+    iconEl.textContent = '■';
+    var lbl2 = document.createElement('span');
+    lbl2.className  = 'tl-task';
+    lbl2.textContent = 'Done — ' + doneTasks + ' tasks completed in ' + extra + 's';
+    body.appendChild(lbl2);
+
+  } else if (type === 'start') {
+    iconEl.textContent  = '▶';
+    iconEl.style.color  = qColor(queue);
+    var taskSpan = document.createElement('span');
+    taskSpan.className  = 'tl-task';
+    taskSpan.textContent = task_id;
+    var badge = document.createElement('span');
+    badge.className  = 'tl-badge ' + queue;
+    badge.textContent = queue.toUpperCase();
+    var statusSpan = document.createElement('span');
+    statusSpan.className  = 'tl-dur';
+    statusSpan.textContent = 'processing…';
+    body.appendChild(taskSpan);
+    body.appendChild(badge);
+    body.appendChild(statusSpan);
+
+  } else if (type === 'done') {
+    iconEl.textContent  = '✓';
+    iconEl.style.color  = 'var(--c-done)';
+    var taskSpan2 = document.createElement('span');
+    taskSpan2.className  = 'tl-task';
+    taskSpan2.textContent = task_id;
+    var badge2 = document.createElement('span');
+    badge2.className  = 'tl-badge ' + queue;
+    badge2.textContent = queue.toUpperCase();
+    var durEl = document.createElement('span');
+    durEl.className  = 'tl-dur';
+    durEl.textContent = extra ? extra + 's' : '';
+    body.appendChild(taskSpan2);
+    body.appendChild(badge2);
+    body.appendChild(durEl);
+  }
+
+  entry.appendChild(timeEl);
+  entry.appendChild(iconEl);
+  entry.appendChild(body);
+  section.appendChild(entry);
+  section.scrollTop = section.scrollHeight;
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+function buildQueueSection(q) {
+  var body = document.getElementById('queues-body');
+  var sec  = document.createElement('div');
+  sec.className     = 'q-section';
+  sec.id            = 'qsec-' + q;
+  sec.style.display = 'none';
+
+  var head = document.createElement('div');
+  head.className   = 'q-head';
+  head.style.color = qColor(q);
+
+  var dot = document.createElement('span');
+  dot.textContent = '●';
+  var lbl = document.createElement('span');
+  lbl.textContent = q.toUpperCase();
+  var cnt = document.createElement('span');
+  cnt.className   = 'q-count';
+  cnt.id          = 'qcount-' + q;
+  cnt.textContent = '0';
+
+  head.appendChild(dot);
+  head.appendChild(lbl);
+  head.appendChild(cnt);
+
+  var desc = document.createElement('div');
+  desc.className = 'q-desc';
+  var descs = {
+    critical: 'Highest priority — always processed first',
+    medium:   'Mid-level — waits for critical to drain',
+    low:      'Lowest — runs after critical and medium',
+  };
+  desc.textContent = descs[q] || '';
+
+  sec.appendChild(head);
+  sec.appendChild(desc);
+  body.appendChild(sec);
+}
+
+function addTaskPill(task_id, queue) {
+  var sec = document.getElementById('qsec-' + queue);
+  if (!sec) return;
+  var pill = document.createElement('div');
+  pill.className = 'task-pill ' + queue;
+  var lbl = document.createElement('span');
+  lbl.textContent = task_id;
+  pill.appendChild(lbl);
+  sec.appendChild(pill);
+  taskEls[task_id] = { pill: pill, queue: queue };
+  var cnt = document.getElementById('qcount-' + queue);
+  if (cnt) cnt.textContent = +cnt.textContent + 1;
+}
+
+function incrQueueCount(queue, delta) {
+  var cnt = document.getElementById('qcount-' + queue);
+  if (cnt) cnt.textContent = Math.max(0, +cnt.textContent + delta);
+}
+
+function findWorker(workerPrefix) {
+  var keys = Object.keys(workerEls);
+  for (var i = 0; i < keys.length; i++) {
+    if (keys[i].indexOf(workerPrefix) === 0) return workerEls[keys[i]];
+  }
+  if (keys.length === 1) return workerEls[keys[0]];
+  return null;
+}
+
+function addDonePill(task_id, queue) {
+  var list = document.getElementById('done-list');
+  var pill = document.createElement('div');
+  pill.className = 'done-pill ' + queue;
+  var nm = document.createElement('span');
+  nm.textContent = task_id;
+  var t = document.createElement('span');
+  t.className   = 'done-time';
+  t.textContent = simStart ? ((Date.now() - simStart) / 1000).toFixed(1) + 's' : '';
+  pill.appendChild(nm);
+  pill.appendChild(t);
+  list.insertBefore(pill, list.firstChild);
+}
+
+function qColor(q) {
+  var map = { critical: 'var(--c-crit)', medium: 'var(--c-med)', low: 'var(--c-low)' };
+  return map[q] || '#fff';
+}
+
+function safeName(s)  { return s.replace(/[^a-zA-Z0-9]/g, '-'); }
+
+function shortName(c) {
+  if (c === 'celery-single-worker')   return 'worker';
+  if (c.indexOf('worker-') === 0)     return c.replace('worker-', 'w-');
+  if (c.indexOf('simulator') !== -1)  return 'sim';
+  return c.slice(0, 8);
+}
+
+function setStatus(active, text) {
+  document.getElementById('ws-dot').className   = active ? 'running' : 'connected';
+  document.getElementById('ws-text').textContent = text;
+}
+
+// ── Insights ──────────────────────────────────────────────────────────────────
+var insightTimer   = null;
+var insightIdx     = 0;
+var currentInsight = null;
+
+var INSIGHTS = {
+  waiting: {
+    title: 'How this demo works',
+    texts: [
+      'The Simulator publishes tasks to RabbitMQ. Workers pick them up by priority: CRITICAL → MEDIUM → LOW.',
+      'RabbitMQ is the message broker — it stores tasks in queues until a worker is ready. Workers never poll; they subscribe.',
+      'Workers use prefetch_multiplier=1 so they only fetch one task at a time. This enforces strict priority ordering.',
+      'Open http://localhost:15672 to see the RabbitMQ management UI (guest / guest) — watch queue depths in real time.',
+    ],
+  },
+  running_init: {
+    title: 'Simulation started',
+    texts: [
+      'Tasks are being published to RabbitMQ right now. Each lands in its priority queue: CRITICAL, MEDIUM, or LOW.',
+      'Workers subscribed to RabbitMQ and are waiting to consume. A green glow appears when a task is picked up.',
+      'Watch the Task Timeline on the right to see when each task starts and completes with timestamps.',
+      'These are real Docker container logs — not a simulation. Every line comes from an actual running process.',
+    ],
+  },
+  running: {
+    title: 'Tasks are processing',
+    texts: [
+      'Green glow on a worker card = that worker is actively executing a task right now.',
+      'acks_late=True: RabbitMQ keeps the task in the queue until the worker sends an ACK after completion. Crash-safe.',
+      'prefetch_multiplier=1 prevents a worker from pre-fetching a low-priority task while a high-priority one waits.',
+      'In single-worker mode: watch the CRITICAL queue drain completely before any MEDIUM task starts.',
+      'In multi-worker mode: all three queues run simultaneously. No queue ever waits for another.',
+    ],
+  },
+  done: {
+    title: 'Simulation complete',
+    texts: [
+      'All tasks finished. Check the Task Timeline to see the full execution order with timestamps.',
+      'Single-worker mode: tasks ran sequentially. Elapsed time ≈ total tasks × time per task.',
+      'Multi-worker mode: queues ran in parallel. Elapsed time ≈ the slowest single queue, not all queues combined.',
+      'Try both modes and compare Elapsed times to see the parallelism speedup firsthand.',
+    ],
+  },
+};
+
+function setInsight(phase) {
+  clearInterval(insightTimer);
+  insightIdx = 0;
+  if (phase === 'done') {
+    INSIGHTS.done.title = mode === 'multi' ? 'Parallel processing complete' : 'Sequential processing complete';
+  }
+  currentInsight = INSIGHTS[phase] || INSIGHTS.waiting;
+  renderInsight();
+  if (currentInsight.texts.length > 1) {
+    insightTimer = setInterval(function() {
+      insightIdx = (insightIdx + 1) % currentInsight.texts.length;
+      renderInsight();
+    }, 5000);
+  }
+}
+
+function renderInsight() {
+  if (!currentInsight) return;
+  document.getElementById('insight-title').textContent = currentInsight.title;
+  document.getElementById('insight-text').textContent  = currentInsight.texts[insightIdx];
+  var prog = document.getElementById('insight-progress');
+  prog.textContent = '';
+  if (currentInsight.texts.length > 1) {
+    currentInsight.texts.forEach(function(_, i) {
+      var d = document.createElement('div');
+      d.className = 'i-dot' + (i === insightIdx ? ' active' : '');
+      prog.appendChild(d);
+    });
+  }
+}
+
+// ── Boot ──────────────────────────────────────────────────────────────────────
+connect();
+</script>
+</body>
+</html>

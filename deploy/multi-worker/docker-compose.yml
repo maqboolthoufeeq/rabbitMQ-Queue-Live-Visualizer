@@ -1,0 +1,123 @@
+# ─────────────────────────────────────────────────────────────────
+#  MULTI WORKER  ─  one dedicated Celery worker per queue
+#
+#  worker-critical  →  only processes  critical  queue
+#  worker-medium    →  only processes  medium    queue
+#  worker-low       →  only processes  low       queue
+#
+#  All three run in parallel.  No queue ever waits for another.
+# ─────────────────────────────────────────────────────────────────
+
+services:
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: rmq-multi
+    ports:
+      - "5900:5672"
+      - "15900:15672"   # management UI → http://localhost:15900  (guest/guest)
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis-multi
+    ports:
+      - "5901:6379"
+
+  # ── Dedicated Worker: CRITICAL ──────────────────────────────────
+  worker-critical:
+    build: ../../app
+    container_name: worker-critical
+    command: >
+      celery -A celery_app worker
+        --include=tasks
+        --queues=critical
+        --concurrency=1
+        --loglevel=info
+        --hostname=worker-critical@%h
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    environment:
+      - PYTHONUNBUFFERED=1
+
+  # ── Dedicated Worker: MEDIUM ────────────────────────────────────
+  worker-medium:
+    build: ../../app
+    container_name: worker-medium
+    command: >
+      celery -A celery_app worker
+        --include=tasks
+        --queues=medium
+        --concurrency=1
+        --loglevel=info
+        --hostname=worker-medium@%h
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    environment:
+      - PYTHONUNBUFFERED=1
+
+  # ── Dedicated Worker: LOW ───────────────────────────────────────
+  worker-low:
+    build: ../../app
+    container_name: worker-low
+    command: >
+      celery -A celery_app worker
+        --include=tasks
+        --queues=low
+        --concurrency=1
+        --loglevel=info
+        --hostname=worker-low@%h
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    environment:
+      - PYTHONUNBUFFERED=1
+
+  # ── Web UI ──────────────────────────────────────────────────────
+  # Streams real Docker logs from all worker + simulator containers
+  # and visualises task flow live at http://localhost:8000
+  webui:
+    build: ../../webui
+    container_name: webui-multi
+    ports:
+      - "5902:8000"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      - MODE=multi
+      - WORKER_CONTAINERS=worker-critical,worker-medium,worker-low
+      - SIMULATOR_CONTAINER=simulator-multi
+    depends_on:
+      - rabbitmq
+      - redis
+
+  # ── Simulator ───────────────────────────────────────────────────
+  # Run on-demand via:
+  #   docker compose --profile sim run --rm simulator
+  simulator:
+    build: ../../app
+    container_name: simulator-multi
+    command: python /sim/run.py
+    volumes:
+      - ./multi-worker.py:/sim/run.py:ro
+    environment:
+      - PYTHONPATH=/app
+      - PYTHONUNBUFFERED=1
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    profiles: ["sim"]

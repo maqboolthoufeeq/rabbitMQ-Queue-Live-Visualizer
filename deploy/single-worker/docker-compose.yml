@@ -1,0 +1,87 @@
+# ─────────────────────────────────────────────────────────────────
+#  SINGLE WORKER  ─  one Celery worker handles all priority queues
+#
+#  The worker listens to: critical → medium → low  (in that order).
+#  With --concurrency=1 and --prefetch-multiplier=1, it processes
+#  one task at a time and picks from the highest-priority queue.
+# ─────────────────────────────────────────────────────────────────
+
+services:
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: rmq-single
+    ports:
+      - "5900:5672"
+      - "15900:15672"   # management UI → http://localhost:15900  (guest/guest)
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis-single
+    ports:
+      - "5901:6379"
+
+  # ── Single Worker ───────────────────────────────────────────────
+  # One instance.  Listens to all three queues, processes in order:
+  #   critical  →  medium  →  low
+  worker:
+    build: ../../app
+    container_name: celery-single-worker
+    command: >
+      celery -A celery_app worker
+        --include=tasks
+        --queues=critical,medium,low
+        --concurrency=1
+        --prefetch-multiplier=1
+        --loglevel=info
+        --hostname=single-worker@%h
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    environment:
+      - PYTHONUNBUFFERED=1
+
+  # ── Web UI ──────────────────────────────────────────────────────
+  # Streams real Docker logs from the worker + simulator containers
+  # and visualises task flow live at http://localhost:8000
+  webui:
+    build: ../../webui
+    container_name: webui-single
+    ports:
+      - "5902:8000"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      - MODE=single
+      - WORKER_CONTAINERS=celery-single-worker
+      - SIMULATOR_CONTAINER=simulator-single
+    depends_on:
+      - rabbitmq
+      - redis
+
+  # ── Simulator ───────────────────────────────────────────────────
+  # Run on-demand via:
+  #   docker compose --profile sim run --rm simulator
+  simulator:
+    build: ../../app
+    container_name: simulator-single
+    command: python /sim/run.py
+    volumes:
+      - ./single-worker.py:/sim/run.py:ro   # simulation script mounted at runtime
+    environment:
+      - PYTHONPATH=/app
+      - PYTHONUNBUFFERED=1
+      - QUEUES=${QUEUES:-critical,medium,low}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    profiles: ["sim"]
